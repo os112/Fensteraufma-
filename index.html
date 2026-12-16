@@ -3,36 +3,42 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fensteraufmaß</title>
+<title>Fensteraufmaß V2</title>
 <style>
 body {
-  font-family: Arial, sans-serif;
-  padding: 25px;
-  background: #f0f4f8;
+ font-family: Arial, sans-serif;
+ padding: 25px;
+ background: #f0f4f8;
 }
 button {
-  background: #005691;
-  color: white;
-  padding: 18px;
-  border: none;
-  border-radius: 8px;
-  font-size: 20px;
-  margin: 8px 0;
-  width: 100%;
+ background: #005691;
+ color: white;
+ padding: 18px;
+ border: none;
+ border-radius: 8px;
+ font-size: 20px;
+ margin: 8px 0;
+ width: 100%;
 }
+button:disabled { opacity: 0.5; }
 pre {
-  background: white;
-  padding: 15px;
-  white-space: pre-wrap;
+ background: white;
+ padding: 15px;
+ white-space: pre-wrap;
+ overflow-wrap: anywhere;
 }
 </style>
 </head>
 <body>
-<h1>Fensteraufmaß</h1>
+<h1>Fensteraufmaß V2</h1>
 <h2>Bosch GLM 100 C</h2>
 
 <button onclick="verbinden()">
 Bosch verbinden
+</button>
+
+<button id="sync" onclick="autosync()" disabled>
+AutoSync aktivieren
 </button>
 
 <button onclick="trennen()">
@@ -42,55 +48,160 @@ Verbindung trennen
 <pre id="status">Bereit</pre>
 
 <script>
-let geraet;
-const service =
-"00005301-0000-0041-5253-534f46540000";
-const empfang =
-"00004302-0000-0041-5253-534f46540000";
+let geraet, tx;
+let buffer = [];
+let letzteNummer = -1;
+let warteschlange = Promise.resolve();
+
+const basis = "-0000-0041-5253-534f46540000";
+const service = "00005301" + basis;
 
 function log(text) {
-  document.getElementById("status")
-    .textContent += "\n" + text;
+ document.getElementById("status")
+ .textContent += "\n" + text;
+}
+
+function hex(daten) {
+ return Array.from(daten, b =>
+ b.toString(16).padStart(2,"0")).join(" ");
+}
+
+function crc8(daten) {
+ let crc = 0xaa;
+ for (const b of daten) {
+  crc ^= b;
+  for (let i=0; i<8; i++) {
+   crc = ((crc << 1) ^
+   ((crc & 128) ? 0xa6 : 0)) & 255;
+  }
+ }
+ return crc;
+}
+
+async function senden(daten) {
+ const bytes = new Uint8Array(daten);
+ if (typeof tx.writeValueWithResponse === "function") {
+  await tx.writeValueWithResponse(bytes);
+ } else {
+  await tx.writeValue(bytes);
+ }
 }
 
 async function verbinden() {
-  try {
-    geraet = await navigator.bluetooth.requestDevice({
-      acceptAllDevices: true,
-      optionalServices: [service]
-    });
+ try {
+  geraet = await navigator.bluetooth.requestDevice({
+   acceptAllDevices: true,
+   optionalServices: [service]
+  });
 
-    const server = await geraet.gatt.connect();
-    log("Verbunden: " + geraet.name);
+  geraet.addEventListener(
+   "gattserverdisconnected", () => {
+    document.getElementById("sync").disabled = true;
+    log("Verbindung beendet");
+   }
+  );
 
-    const s = await server.getPrimaryService(service);
-    const c = await s.getCharacteristic(empfang);
+  const server = await geraet.gatt.connect();
+  const s = await server.getPrimaryService(service);
 
-    c.addEventListener(
-      "characteristicvaluechanged", e => {
-        const v = e.target.value;
-        const daten = [];
-        for (let i = 0; i < v.byteLength; i++) {
-          daten.push(v.getUint8(i)
-            .toString(16).padStart(2, "0"));
-        }
-        log("Empfangen: " + daten.join(" "));
-      }
-    );
+  tx = await s.getCharacteristic("00004301" + basis);
+  const rx = await s.getCharacteristic("00004302" + basis);
 
-    await c.startNotifications();
-    log("Empfang aktiviert");
+  buffer = [];
+  letzteNummer = -1;
+  warteschlange = Promise.resolve();
 
-  } catch (e) {
-    log("Fehler: " + e.message);
-  }
+  rx.addEventListener(
+   "characteristicvaluechanged", e => {
+    const v = e.target.value;
+    const daten = Array.from(new Uint8Array(
+     v.buffer, v.byteOffset, v.byteLength));
+    warteschlange = warteschlange
+     .then(() => empfangen(daten))
+     .catch(e => log("Fehler: " + e.message));
+   }
+  );
+
+  await rx.startNotifications();
+
+  log("Verbunden: " + geraet.name);
+  log("Empfang aktiviert");
+  document.getElementById("sync").disabled = false;
+
+ } catch(e) {
+  log("Fehler: " + e.message);
+ }
+}
+
+async function autosync() {
+ document.getElementById("sync").disabled = true;
+ try {
+  const paket = [0xc0, 0x50, 0x02, 0x40, 0x00];
+  paket.push(crc8(paket));
+  const daten = [0x10, ...paket];
+  await senden(daten);
+  log("AutoSync angefordert: " + hex(daten));
+ } catch(e) {
+  log("Fehler: " + e.message);
+  document.getElementById("sync").disabled = false;
+ }
+}
+
+async function empfangen(daten) {
+ log("RX: " + hex(daten));
+
+ if (!daten.length) return;
+ if (daten[0] === 0xff) {
+  log("Paketbestätigung empfangen");
+  return;
+ }
+
+ const nummer = daten[0];
+
+ await senden([0xff, nummer, 0x00]);
+
+ if (nummer !== letzteNummer - 1) {
+  buffer = [];
+ }
+
+ letzteNummer = nummer;
+ buffer.push(...daten.slice(1));
+
+ if ((nummer & 15) !== 0) return;
+
+ const frame = buffer.slice();
+ buffer = [];
+
+ if (crc8(frame) !== 0) {
+  log("Prüfsummenfehler");
+  return;
+ }
+
+ const typ = frame[0] >> 6;
+ const status = frame[0] & 63;
+ const start = typ === 0 ? 2 : 3;
+ const laenge = frame[start-1];
+ const payload = frame.slice(start,start+laenge);
+
+ log("Status: " + status);
+
+ if (status === 0 && payload.length === 33 &&
+     (typ === 0 || (typ === 3 && frame[1] === 0x50))) {
+
+  const v = new DataView(
+   new Uint8Array(payload).buffer);
+
+  const wert = v.getFloat32(16,true);
+
+  log("Messwert roh: " + wert);
+ }
 }
 
 function trennen() {
-  if (geraet && geraet.gatt.connected) {
-    geraet.gatt.disconnect();
-  }
-  log("Verbindung getrennt");
+ document.getElementById("sync").disabled = true;
+ if (geraet && geraet.gatt.connected) {
+  geraet.gatt.disconnect();
+ }
 }
 </script>
 </body>
