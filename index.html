@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fensteraufmaß</title>
+<style>
+body {
+  font-family: Arial, sans-serif;
+  padding: 25px;
+  background: #f0f4f8;
+}
+button {
+  background: #005691;
+  color: white;
+  padding: 18px;
+  border: none;
+  border-radius: 8px;
+  font-size: 20px;
+  margin: 8px 0;
+  width: 100%;
+}
+pre {
+  background: white;
+  padding: 15px;
+  white-space: pre-wrap;
+}
+</style>
+</head>
+<body>
+<h1>Fensteraufmaß</h1>
+<h2>Bosch GLM 100 C</h2>
+
+<button onclick="verbinden()">
+Bosch verbinden
+</button>
+
+<button onclick="trennen()">
+Verbindung trennen
+</button>
+
+<pre id="status">Bereit</pre>
+
+<script>
+let geraet;
+const service =
+"00005301-0000-0041-5253-534f46540000";
+const empfang =
+"00004302-0000-0041-5253-534f46540000";
+
+function log(text) {
+  document.getElementById("status")
+    .textContent += "\n" + text;
+}
+
+async function verbinden() {
+  try {
+    geraet = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: [service]
+    });
+
+    const server = await geraet.gatt.connect();
+    log("Verbunden: " + geraet.name);
+
+    const s = await server.getPrimaryService(service);
+    const c = await s.getCharacteristic(empfang);
+
+    c.addEventListener(
+      "characteristicvaluechanged", e => {
+        const v = e.target.value;
+        const daten = [];
+        for (let i = 0; i < v.byteLength; i++) {
+          daten.push(v.getUint8(i)
+            .toString(16).padStart(2, "0"));
+        }
+        log("Empfangen: " + daten.join(" "));
+      }
+    );
+
+    await c.startNotifications();
+    log("Empfang aktiviert");
+
+  } catch (e) {
+    log("Fehler: " + e.message);
+  }
+}
+
+function trennen() {
+  if (geraet && geraet.gatt.connected) {
+    geraet.gatt.disconnect();
+  }
+  log("Verbindung getrennt");
+}
+</script>
+</body>
+</html>
